@@ -11,6 +11,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -93,10 +95,27 @@ class BookmarksFragment : Fragment(), QuranTouchListener, BookmarkView {
     recyclerView.setItemAnimator(DefaultItemAnimator())
     this.recyclerView = recyclerView
 
-    val reminder = SingleViewAdapter({ parent ->
-      inflater.inflate(R.layout.bookmark_migration_pending, parent, false)
+    val migrationNotice = SingleViewAdapter({ parent ->
+      ComposeView(parent.context).apply {
+        layoutParams = RecyclerView.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+        setContent {
+          QuranTheme {
+            val failure by legacyBookmarksMigrator.failure.collectAsState()
+            val retrying by legacyBookmarksMigrator.isRetrying.collectAsState()
+            failure?.let {
+              BookmarkMigrationNotice(
+                failure = it,
+                retrying = retrying,
+                onRetry = { (activity as? QuranActivity)?.retryBookmarkMigration(it) },
+                onDismiss = { legacyBookmarksMigrator.dismiss(it) }
+              )
+            }
+          }
+        }
+      }
     })
-    reminder.isShown = legacyBookmarksMigrator.failure.value != null
+    val initialFailure = legacyBookmarksMigrator.failure.value
+    migrationNotice.isShown = initialFailure != null
 
     val signInCardAdapter = SingleViewAdapter({ parent ->
       ComposeView(parent.context).apply {
@@ -111,7 +130,7 @@ class BookmarksFragment : Fragment(), QuranTouchListener, BookmarkView {
         }
       }
     })
-    signInCardAdapter.isShown = !reminder.isShown &&
+    signInCardAdapter.isShown = initialFailure.allowsSignIn() &&
         syncManager.bookmarksSignInCardStateFlow.value != BookmarksSignInCardState.Hidden
 
     val bookmarksAdapter =
@@ -139,7 +158,7 @@ class BookmarksFragment : Fragment(), QuranTouchListener, BookmarkView {
     )
     emptyStateAdapter.isShown = false
     this.emptyStateAdapter = emptyStateAdapter
-    recyclerView.setAdapter(ConcatAdapter(reminder, signInCardAdapter, bookmarksAdapter, emptyStateAdapter))
+    recyclerView.setAdapter(ConcatAdapter(migrationNotice, signInCardAdapter, bookmarksAdapter, emptyStateAdapter))
 
     ViewCompat.setOnApplyWindowInsetsListener(
       recyclerView
@@ -166,11 +185,11 @@ class BookmarksFragment : Fragment(), QuranTouchListener, BookmarkView {
             syncManager.bookmarksSignInCardStateFlow,
             ::Pair
           ).collect { (failure, state) ->
-            if (reminder.isShown != (failure != null)) {
-              reminder.isShown = failure != null
+            if (migrationNotice.isShown != (failure != null)) {
+              migrationNotice.isShown = failure != null
               emptyStateAdapter.isShown = failure == null && bookmarksAdapter.itemCount == 0
             }
-            val shown = failure == null && state != BookmarksSignInCardState.Hidden
+            val shown = failure.allowsSignIn() && state != BookmarksSignInCardState.Hidden
             if (signInCardAdapter.isShown != shown) {
               signInCardAdapter.isShown = shown
               emptyStateAdapter.notifyItemRangeChanged(0, emptyStateAdapter.itemCount)
@@ -476,3 +495,6 @@ class BookmarksFragment : Fragment(), QuranTouchListener, BookmarkView {
     }
   }
 }
+
+// a damaged file can't be transferred, so it shouldn't hold back sync
+private fun LegacyBookmarksMigrator.Failure?.allowsSignIn() = this == null || damaged
